@@ -118,3 +118,15 @@ func (s *Store) AllowRequest(ctx context.Context, ip string, limit int64, window
 
 	return count <= limit, nil
 }
+
+func (s *Store) IncrementClicks(ctx context.Context, code string) error {
+	return s.cache.Incr(ctx, "clicks:"+code).Err()
+}
+
+func (s *Store) GetClicks(ctx context.Context, code string) (int64, error) {
+	val, err := s.cache.Get(ctx, "clicks:"+code).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return val, err
+}
