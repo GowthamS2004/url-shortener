@@ -99,3 +99,22 @@ func (s *Store) Get(ctx context.Context, code string) (string, bool, error) {
 
 	return originalURL, true, nil
 }
+
+var rateLimitScript = redis.NewScript(`
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+    redis.call("EXPIRE", KEYS[1], ARGV[1])
+end
+return current
+`)
+
+func (s *Store) AllowRequest(ctx context.Context, ip string, limit int64, window time.Duration) (bool, error) {
+	key := "rate:" + ip
+
+	count, err := rateLimitScript.Run(ctx, s.cache, []string{key}, int(window.Seconds())).Int64()
+	if err != nil {
+		return false, err
+	}
+
+	return count <= limit, nil
+}
