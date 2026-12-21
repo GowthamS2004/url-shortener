@@ -64,8 +64,10 @@ func (s *Store) InitSchema(ctx context.Context) error {
 		CREATE TABLE IF NOT EXISTS urls (
 			code VARCHAR(10) PRIMARY KEY,
 			original_url TEXT NOT NULL,
-			created_at TIMESTAMPTZ DEFAULT NOW()
+			created_at TIMESTAMPTZ DEFAULT NOW(),
+		    clicks BIGINT NOT NULL DEFAULT 0
 		);
+		ALTER TABLE urls ADD COLUMN IF NOT EXISTS clicks BIGINT NOT NULL DEFAULT 0;
 	`
 	_, err := s.db.Exec(ctx, query)
 	return err
@@ -124,9 +126,42 @@ func (s *Store) IncrementClicks(ctx context.Context, code string) error {
 }
 
 func (s *Store) GetClicks(ctx context.Context, code string) (int64, error) {
-	val, err := s.cache.Get(ctx, "clicks:"+code).Int64()
-	if errors.Is(err, redis.Nil) {
-		return 0, nil
+	// 1. Persisted clicks from PostgreSQL
+	var dbClicks int64
+	if err := s.db.QueryRow(ctx, `SELECT clicks FROM urls WHERE code = $1`, code).Scan(&dbClicks); err != nil {
+		return 0, err
 	}
-	return val, err
+
+	// 2. Pending (unflushed) clicks in Redis
+	redisClicks, err := s.cache.Get(ctx, "clicks:"+code).Int64()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		// Fall back to Postgres count if Redis is down
+		return dbClicks, nil
+	}
+
+	return dbClicks + redisClicks, nil
+}
+
+func (s *Store) FlushClicks(ctx context.Context) error{
+	keys, err := s.cache.Keys(ctx, "clicks:*").Result()
+	if err != nil{
+		return err
+	}
+
+	for _, key := range keys{
+		val, err := s.cache.GetDel(ctx, key).Int64()
+		if err != nil || val == 0{
+			continue
+		}
+
+		code := key[len("clicks:"):]
+		if _, err := s.db.Exec(ctx,
+			`UPDATE urls SET clicks = clicks + $1 WHERE code = $2`,
+			val, code,
+		); err != nil{
+			s.cache.IncrBy(ctx, key, val)
+			return err
+		}
+	}
+	return nil
 }

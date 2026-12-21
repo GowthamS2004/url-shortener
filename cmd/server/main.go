@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 	"url-shortener/internal"
@@ -137,6 +138,34 @@ func main() {
 		})
 	})
 
+	workerCtx, stopWorker := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ticker.C:
+				if err := s.FlushClicks(workerCtx); err != nil {
+					log.Println("click flush failed:", err)
+				}
+			case <-workerCtx.Done():
+				// One final flush on shutdown
+				flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := s.FlushClicks(flushCtx); err != nil {
+					log.Println("final click flush failed:", err)
+				}
+				return
+			}
+		}
+	}()
+
+
 	srv := http.Server{
 		Addr: ":8080",
 		Handler: mux,
@@ -161,5 +190,8 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil{
 		log.Println("forced shutdown: %v", err)
 	}
+	stopWorker()
+	wg.Wait()
+
 	log.Println("Server exited cleanly")
 }
