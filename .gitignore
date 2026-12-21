@@ -3,8 +3,8 @@
 *.iml
 
 # Binaries
-url-shortener
-server
+/url-shortener
+/server
 bin/
 
 # Env / local secrets
