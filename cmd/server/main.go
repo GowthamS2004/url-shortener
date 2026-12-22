@@ -108,7 +108,38 @@ func main() {
 		http.Redirect(w, r, originalURL, http.StatusFound)
 	})
 
-	mux.HandleFunc("GET /stats/{code}", func(w http.ResponseWriter, r *http.Request){
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) == 0 {
+		jwtSecret = []byte("dev-secret-change-in-production")
+	}
+
+	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request){
+		var req struct{
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil{
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+
+		if req.Username != "admin" || req.Password != "secret"{
+			http.Error(w, "invalid credentials", http.StatusUnauthorized)
+			return
+		}
+
+		token, err := internal.GenerateToken(jwtSecret, req.Username)
+		if err != nil{
+			http.Error(w, "failed to sign token", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"token" : token})
+	})
+
+	mux.HandleFunc("GET /stats/{code}", internal.AuthMiddleware(jwtSecret, func(w http.ResponseWriter, r *http.Request){
 		code := r.PathValue("code")
 
 		ctx, cancel := context.WithTimeout(r.Context(), 5 * time.Second)
@@ -136,7 +167,7 @@ func main() {
 			"original_url" : originalURL,
 			"clicks": clicks,
 		})
-	})
+	}))
 
 	workerCtx, stopWorker := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
